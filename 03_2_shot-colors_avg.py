@@ -1,101 +1,150 @@
-# -*- coding: utf-8 -*-
-import cv
-import numpy
-import scipy.cluster
+import cv2
+import numpy as np
+import scipy.cluster.vq
 import os
-import os.path
 import sys
 import math
-
-from lib import hls_sort2
-
+import glob
+from lib import hls_sort_key
 
 DEBUG = False
-
 NUM_CLUSTERS = 5
 PIXELS_PER_COLOR = 40
 OUTPUT_DIR_NAME = "shot_colors"
 
-
 def main():
-	os.chdir(sys.argv[1])
-	output_dir = os.path.join(OUTPUT_DIR_NAME, OUTPUT_DIR_NAME)
-	try:
-		os.mkdir(output_dir)
-	except:
-		pass
-	
-	os.chdir(OUTPUT_DIR_NAME)
-	for file in os.listdir(os.getcwd()):
-		if os.path.isdir(file):
-			continue
-		
-		img_orig = cv.LoadImageM(file)
-		w, h = img_orig.cols, img_orig.rows
-		
-		img_hls = cv.CreateImage((w, h), cv.IPL_DEPTH_8U, 3)
-		cv.CvtColor(img_orig, img_hls, cv.CV_BGR2HLS)
-		
-		output_img = cv.CreateImage((PIXELS_PER_COLOR*NUM_CLUSTERS, h), cv.IPL_DEPTH_8U, 3)
-		
-		# convert to numpy array
-		a = numpy.asarray(cv.GetMat(img_hls))
-		a = a.reshape(a.shape[0] * a.shape[1], a.shape[2]) # make it 1-dimensional
-		
-		# set initial centroids
-		init_cluster = []
-		step = w / NUM_CLUSTERS
-		for x, y in [(0*step, h*0.1), (1*step, h*0.3), (2*step, h*0.5), (3*step, h*0.7), (4*step, h*0.9)]:
-			x = int(x)
-			y = int(y)
-			init_cluster.append(a[y*w + x])
-		
-		centroids, labels = scipy.cluster.vq.kmeans2(a, numpy.array(init_cluster))
-		
-		vecs, dist = scipy.cluster.vq.vq(a, centroids) # assign codes
-		counts, bins = scipy.histogram(vecs, len(centroids)) # count occurrences
-		centroid_count = []
-		for i, count in enumerate(counts):
-			if count > 0:
-				centroid_count.append((centroids[i].tolist(), count))
-		
-		#centroids = centroids.tolist()
-		#centroids.sort(hls_sort)
-		
-		centroid_count.sort(hls_sort2)
-		
-		px_count = w * h
-		x = 0
-		for item in centroid_count:
-			count = item[1] * (PIXELS_PER_COLOR*NUM_CLUSTERS)
-			count = int(math.ceil(count / float(px_count)))
-			centroid = item[0]
-			for l in range(count):
-				if x+l >= PIXELS_PER_COLOR*NUM_CLUSTERS:
-					break
-				for y in range(h):
-					cv.Set2D(output_img, y, x+l, (centroid[0], centroid[1], centroid[2]))
-			x += count
-		
-		#for centroid_nr, centroid in enumerate(centroids):
-		#	for j in range(PIXELS_PER_COLOR):
-		#		x = centroid_nr*PIXELS_PER_COLOR + j
-		#		for y in range(h):
-		#			cv.Set2D(output_img, y, x, (centroid[0], centroid[1], centroid[2]))
-		
-		output_img_rgb = cv.CreateImage(cv.GetSize(output_img), cv.IPL_DEPTH_8U, 3)
-		cv.CvtColor(output_img, output_img_rgb, cv.CV_HLS2BGR)
-		cv.SaveImage(os.path.join(OUTPUT_DIR_NAME, file), output_img_rgb)
-	
-	print "appending..."
-	os.chdir(OUTPUT_DIR_NAME)
-	os.system("convert shot_colors_*.png -append result.png")
-	
-	#raw_input("- done -")
-	return
+    if len(sys.argv) < 2:
+        print("Usage: python 03_2_shot-colors_avg.py <project_dir>")
+        return
 
+    project_dir = sys.argv[1]
+    os.chdir(project_dir)
 
-# #########################
+    # Check if output dir exists
+    if not os.path.exists(OUTPUT_DIR_NAME):
+        print(f"{OUTPUT_DIR_NAME} not found")
+        return
+
+    # Process all shot_colors_*.png
+    # But wait, original code:
+    # os.chdir(OUTPUT_DIR_NAME)
+    # for file in os.listdir(...)
+    # It overwrites the files with a quantized version?
+    # Original:
+    # cv.SaveImage(os.path.join(OUTPUT_DIR_NAME, file), output_img_rgb)
+    # Yes, it overwrites the files inside `shot_colors` directory (which were created by 03_1).
+    # It re-analyzes them (kmeans) to simplify them?
+    # 03_1: one row per frame (Nth).
+    # 03_2: one row per shot?
+    # Original:
+    # `output_img = cv.CreateImage((PIXELS_PER_COLOR*NUM_CLUSTERS, h), cv.IPL_DEPTH_8U, 3)`
+    # `h` is rows of input image (which is num samples in shot).
+    # So it preserves height. It just re-clusters colors in each shot visualization?
+    # Yes.
+
+    files = sorted(glob.glob(os.path.join(OUTPUT_DIR_NAME, "shot_colors_*.png")))
+
+    for file_path in files:
+        print(f"Processing {file_path}")
+        img_orig = cv2.imread(file_path)
+        if img_orig is None:
+            continue
+
+        h, w = img_orig.shape[:2]
+
+        img_hls = cv2.cvtColor(img_orig, cv2.COLOR_BGR2HLS)
+
+        # Flatten
+        a = img_hls.reshape((-1, 3)).astype(float)
+
+        # Init centroids
+        init_cluster = []
+        step = w / NUM_CLUSTERS
+        # Fixed points sampling
+        points = [(0*step, h*0.1), (1*step, h*0.3), (2*step, h*0.5), (3*step, h*0.7), (4*step, h*0.9)]
+        for x, y in points:
+            x, y = int(x), int(y)
+            if y < h and x < w:
+                init_cluster.append(a[y*w + x])
+            else:
+                init_cluster.append(a[0])
+
+        init_cluster = np.array(init_cluster)
+
+        try:
+            centroids, labels = scipy.cluster.vq.kmeans2(a, init_cluster, minit='matrix')
+        except:
+             try:
+                 centroids, labels = scipy.cluster.vq.kmeans2(a, NUM_CLUSTERS, minit='points')
+             except:
+                 centroids = np.array([a[0]] * NUM_CLUSTERS)
+                 labels = np.zeros(len(a), dtype=int)
+
+        counts, bins = np.histogram(labels, bins=len(centroids), range=(0, len(centroids)))
+
+        centroid_count = []
+        for k in range(len(centroids)):
+            if counts[k] > 0:
+                centroid_count.append((centroids[k], counts[k]))
+
+        centroid_count.sort(key=hls_sort_key)
+
+        # Output image
+        w_out = PIXELS_PER_COLOR * NUM_CLUSTERS
+        output_img = np.zeros((h, w_out, 3), dtype=np.uint8)
+
+        px_count = w * h
+        x_pos = 0
+
+        for item in centroid_count:
+            centroid = item[0]
+            count_val = item[1]
+
+            width = count_val * w_out
+            width = int(math.ceil(width / float(px_count)))
+
+            c0 = int(centroid[0]) if not np.isnan(centroid[0]) else 0
+            c1 = int(centroid[1]) if not np.isnan(centroid[1]) else 0
+            c2 = int(centroid[2]) if not np.isnan(centroid[2]) else 0
+            color_int = (c0, c1, c2)
+
+            end_pos = min(x_pos + width, w_out)
+            if end_pos > x_pos:
+                 output_img[:, x_pos:end_pos] = color_int
+
+            x_pos += width
+            if x_pos >= w_out:
+                break
+
+        output_img_bgr = cv2.cvtColor(output_img, cv2.COLOR_HLS2BGR)
+        cv2.imwrite(file_path, output_img_bgr) # Overwrite
+
+    print("Appending result.png...")
+    # Concatenate all processed images vertically
+    # But sizes might differ (height varies with shot duration). Width should be consistent (PIXELS_PER_COLOR*NUM_CLUSTERS).
+
+    images = []
+    for file_path in files:
+        img = cv2.imread(file_path)
+        if img is not None:
+             images.append(img)
+
+    if images:
+        # Check widths
+        ref_w = images[0].shape[1]
+        # Resize if width matches? Width should be 200 (40*5).
+        # np.vstack requires same width.
+
+        valid_images = [img for img in images if img.shape[1] == ref_w]
+        if len(valid_images) < len(images):
+            print("Warning: some images had different widths.")
+
+        if valid_images:
+            result = np.vstack(valid_images)
+            cv2.imwrite(os.path.join(OUTPUT_DIR_NAME, "result.png"), result)
+            print("Saved result.png")
+
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()

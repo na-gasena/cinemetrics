@@ -1,49 +1,65 @@
-# -*- coding: utf-8 -*-
 import sys
 import os
-import os.path
-
+import glob
+import xml.etree.ElementTree as et
 
 OUTPUT_DIR_NAME = "shot_snapshots"
 
-
 def main():
-	os.chdir(sys.argv[1])
-	
-	#frames = [os.path.splitext(file)[0] for file in os.listdir(os.getcwd() + "\\" + OUTPUT_DIR_NAME) if not os.path.isdir(file)]
-	import glob
-	frames = [os.path.splitext( os.path.basename(file) )[0] for file in glob.glob(OUTPUT_DIR_NAME + "\\*.png")] #os.getcwd() + "\\" +
-	frames = [int(frame) for frame in frames]
-	
-	import xml.etree.ElementTree as et
-	tree = et.parse("project.xml")
-	movie = tree.getroot()
-	# frame count 
-	movie.set("frames", str( frames[-1] - frames[0] ))
-	movie.set("start_frame", str( frames[0] ))
-	movie.set("end_frame", str( frames[-1] - 1 ))
-	tree.write("project.xml")
-	
-	f = open(os.path.join(os.getcwd(), "shots.txt"), "w")
-	
-	for i, frame in enumerate(frames):
-		if i == len(frames)-1:
-			break
-		
-		f.write(str(frame) + "\t" + str(frames[i+1]-1) + "\t" + str(frames[i+1] - frame) + "\n")
-		
-		if i > 0:
-			diff = frames[i] - frames[i-1]
-			if abs(diff) <= 5:
-				print "%d -> %d: %d" % (frames[i-1], frames[i], diff)
-	
-	f.close()
-	print "don't forget to add FPS information!"
-	raw_input("- done -")
-	return
+    if len(sys.argv) < 2:
+        print("Usage: python 02_2_save-shots.py <project_dir>")
+        return
 
+    project_dir = sys.argv[1]
+    os.chdir(project_dir)
 
-# #########################
+    # glob returns paths.
+    search_pattern = os.path.join(OUTPUT_DIR_NAME, "*.png")
+    files = glob.glob(search_pattern)
+
+    frames = []
+    for file in files:
+        basename = os.path.basename(file)
+        name_no_ext = os.path.splitext(basename)[0]
+        try:
+            frames.append(int(name_no_ext))
+        except ValueError:
+            pass
+
+    frames.sort()
+
+    if not frames:
+        print("No snapshots found.")
+        return
+
+    if not os.path.exists("project.xml"):
+        print("project.xml not found.")
+        return
+
+    tree = et.parse("project.xml")
+    movie = tree.getroot()
+    # frame count
+    movie.set("frames", str( frames[-1] - frames[0] ))
+    movie.set("start_frame", str( frames[0] ))
+    movie.set("end_frame", str( frames[-1] - 1 ))
+    tree.write("project.xml")
+
+    with open("shots.txt", "w") as f:
+        for i, frame in enumerate(frames):
+            if i == len(frames)-1:
+                break
+
+            end = frames[i+1]-1
+            length = frames[i+1] - frame
+            f.write(f"{frame}\t{end}\t{length}\n")
+
+            if i > 0:
+                diff = frames[i] - frames[i-1]
+                if abs(diff) <= 5:
+                    print(f"{frames[i-1]} -> {frames[i]}: {diff}")
+
+    print("don't forget to add FPS information!")
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()

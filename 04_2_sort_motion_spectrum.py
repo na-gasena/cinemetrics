@@ -1,47 +1,70 @@
-# -*- coding: utf-8 -*-
-import cv
+import cv2
 import os
-import os.path
 import sys
-
+import glob
+import numpy as np
 
 OUTPUT_DIR_NAME = "downsampled"
-
+INPUT_DIR_NAME = "motion"
 
 def main():
-	os.chdir(os.path.join(sys.argv[1], "motion"))
-	try:
-		os.mkdir(OUTPUT_DIR_NAME)
-	except OSError:
-		pass
-	
-	#os.system("del klein\\*.png")
-	os.system("convert motion_*.png -adaptive-resize 500x500! " + OUTPUT_DIR_NAME + "\\motion_%02d.png")
-	
-	os.chdir(OUTPUT_DIR_NAME)
-	os.system("convert motion_*.png -append result.png")
-	
-	img = cv.LoadImageM("result.png")
-	values = []
-	
-	for y in range(img.rows):
-		value = cv.Get1D( cv.GetRow(img, y), 0)[0]
-		values.append(value)
-	
-	values.sort(reverse=True)
-	
-	output_img = cv.CreateImage(cv.GetSize(img), cv.IPL_DEPTH_8U, 3)
-	for y in range(img.rows):
-		for x in range(img.cols):
-			cv.Set2D(output_img, y, x, cv.RGB(values[y], values[y], values[y]))
-	
-	cv.SaveImage("result_sorted.png", output_img)
-	
-	raw_input("- done -")
-	return
+    if len(sys.argv) < 2:
+        print("Usage: python 04_2_sort_motion_spectrum.py <project_dir>")
+        return
 
+    project_dir = sys.argv[1]
+    motion_dir = os.path.join(project_dir, INPUT_DIR_NAME)
 
-# #########################
+    if not os.path.exists(motion_dir):
+        print(f"{motion_dir} not found")
+        return
+
+    os.chdir(motion_dir)
+
+    try:
+        os.makedirs(OUTPUT_DIR_NAME, exist_ok=True)
+    except OSError:
+        pass
+
+    files = sorted(glob.glob("motion_*.png"))
+    resized_images = []
+
+    print("Resizing images...")
+    for i, file in enumerate(files):
+        img = cv2.imread(file)
+        if img is None: continue
+
+        resized = cv2.resize(img, (500, 500), interpolation=cv2.INTER_AREA)
+
+        out_path = os.path.join(OUTPUT_DIR_NAME, "motion_%02d.png" % i)
+        cv2.imwrite(out_path, resized)
+        resized_images.append(resized)
+
+    if not resized_images:
+        print("No images found")
+        return
+
+    print("Appending result.png...")
+    result = np.vstack(resized_images)
+
+    result_path = os.path.join(OUTPUT_DIR_NAME, "result.png")
+    cv2.imwrite(result_path, result)
+
+    print("Sorting rows...")
+    rows = []
+    for y in range(result.shape[0]):
+        row = result[y, :, :]
+        val = row[0, 0]
+        rows.append((val, row))
+
+    rows.sort(key=lambda x: x[0], reverse=True)
+
+    sorted_rows = [r[1] for r in rows]
+    result_sorted = np.array(sorted_rows)
+
+    cv2.imwrite(os.path.join(OUTPUT_DIR_NAME, "result_sorted.png"), result_sorted)
+
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()

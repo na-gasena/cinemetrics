@@ -1,146 +1,152 @@
-# -*- coding: utf-8 -*-
-import cv
+import cv2
 import math
 import os
 import sys
 import xml.etree.ElementTree as et
 import time
-
-from lib import skip_frames
-
-
-# TODO
-# - last 499
-
+import numpy as np
 
 DEBUG = False
 MAX_FRAMES = 5000
 WIDTH = 500
-
 OUTPUT_DIR_NAME = "motion"
 
-
 def main():
-	os.chdir(sys.argv[1])
-	try:
-		os.mkdir(OUTPUT_DIR_NAME)
-	except OSError:
-		pass
-	
-	tree = et.parse("project.xml")
-	
-	movie = tree.getroot()
-	file_path = movie.attrib["path"]
-	
-	if DEBUG:
-		cv.NamedWindow("win", cv.CV_WINDOW_AUTOSIZE)
-		cv.MoveWindow("win", 200, 200)
-	
-	cap = cv.CreateFileCapture(file_path)
-	skip_frames(cap, movie)
-	
-	pixel_count = None
-	prev_img = None
-	
-	global_frame_counter = 0
-	file_counter = 0
-	
-	w = None
-	h = None
-	
-	output_img = cv.CreateImage((WIDTH, MAX_FRAMES), cv.IPL_DEPTH_8U, 3)
-	
-	f = open("shots.txt", "r")
-	lines = [line for line in f if line] # (start_frame, end_frame, duration)
-	f.close()
-	
-	f_frm = open("motion.txt", "w")
-	f_avg = open("motion_shot-avg.txt", "w")
-	motion = []
-	
-	t = time.time()
-	
-	for nr, line in enumerate(lines):
-		print (nr+1), "/", len(lines)
-		
-		duration = int( line.split("\t")[2] )
-		
-		for frame_counter in range(duration):
-			img = cv.QueryFrame(cap)
-			if not img:
-				print "error?"
-				print nr, frame_counter
-				#break
-				return
-			
-			if DEBUG:
-				cv.ShowImage("win", img)
-			
-			global_frame_counter += 1
-			
-			if nr == 0 and frame_counter == 0: # first shot, first frame
-				w = img.width
-				h = img.height
-				pixel_count = float( img.width * img.height )
-				prev_img = cv.CreateImage(cv.GetSize(img), cv.IPL_DEPTH_8U, 3)
-				cv.Zero(prev_img)
-			
-			diff = cv.CreateImage(cv.GetSize(img), cv.IPL_DEPTH_8U, 3)
-			cv.AbsDiff(img, prev_img, diff)
-			cv.Threshold(diff, diff, 10, 255, cv.CV_THRESH_BINARY)
-			d_color = 0
-			for i in range(1, 4):
-				cv.SetImageCOI(diff, i)
-				d_color += cv.CountNonZero(diff) / pixel_count
-			d_color = d_color / 3 # 0..1
-			#print "%.1f" % (d_color*100), "%"
-			
-			motion.append(d_color)
-			cv.Copy(img, prev_img)
-			
-			# WRITE TEXT FILE
-			f_frm.write("%f\n" % (d_color))
-			if frame_counter == duration-1: # last frame of current shot
-				motion_value = sum(motion) / len(motion)
-				print "average motion:", motion_value
-				f_avg.write("%f\t%d\n" % (motion_value, duration))
-				motion = []
-			
-			# WRITE IMAGE
-			if frame_counter == 0: # ignore each first frame -- the diff after a hard cut is meaningless
-				global_frame_counter -= 1
-				continue
-			else:
-				for i in range(WIDTH):
-					value = d_color * 255
-					cv.Set2D(output_img, (global_frame_counter-1) % MAX_FRAMES, i, cv.RGB(value, value, value))
-			
-			if global_frame_counter % MAX_FRAMES == 0:
-				cv.SaveImage(OUTPUT_DIR_NAME + "\\motion_%03d.png" % (file_counter), output_img)
-				file_counter += 1
-			
-			if DEBUG:
-				if cv.WaitKey(1) == 27:
-					break
-	
-	if global_frame_counter % MAX_FRAMES != 0:
-		#cv.SetImageROI(output_img, (0, 0, WIDTH-1, (global_frame_counter % MAX_FRAMES)-1))
-		cv.SetImageROI(output_img, (0, 0, WIDTH-1, (global_frame_counter-1) % MAX_FRAMES))
-		cv.SaveImage(OUTPUT_DIR_NAME + "\\motion_%03d.png" % (file_counter), output_img)
-	
-	f_frm.close()
-	f_avg.close()
-	
-	if DEBUG:
-		cv.DestroyWindow("win");
-	
-	print "%.2f min" % ((time.time()-t) / 60)
-	#raw_input("- done -")
-	return
+    if len(sys.argv) < 2:
+        print("Usage: python 04_1_motion.py <project_dir>")
+        return
 
+    project_dir = sys.argv[1]
+    os.chdir(project_dir)
 
+    try:
+        os.makedirs(OUTPUT_DIR_NAME, exist_ok=True)
+    except OSError:
+        pass
 
-# #########################
+    if not os.path.exists("project.xml"):
+        print("project.xml not found")
+        return
+
+    tree = et.parse("project.xml")
+    movie = tree.getroot()
+    file_path = movie.attrib["path"]
+
+    cap = cv2.VideoCapture(file_path)
+    if not cap.isOpened():
+        print(f"Error opening video: {file_path}")
+        return
+
+    # Skip frames / Seek
+    start_frame = int(movie.attrib.get("start_frame", 0))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
+    if DEBUG:
+        cv2.namedWindow("win", cv2.WINDOW_AUTOSIZE)
+        cv2.moveWindow("win", 200, 200)
+
+    pixel_count = None
+    prev_img = None
+
+    global_frame_counter = 0
+    file_counter = 0
+
+    # Initialize output image
+    # (Height, Width, 3)
+    output_img = np.zeros((MAX_FRAMES, WIDTH, 3), dtype=np.uint8)
+
+    if not os.path.exists("shots.txt"):
+        print("shots.txt not found")
+        return
+
+    with open("shots.txt", "r") as f:
+        lines = [line.strip() for line in f if line.strip()]
+
+    f_frm = open("motion.txt", "w")
+    f_avg = open("motion_shot-avg.txt", "w")
+
+    motion_values_in_shot = []
+
+    t = time.time()
+
+    for nr, line in enumerate(lines):
+        print(f"{nr+1} / {len(lines)}")
+
+        parts = line.split("\t")
+        if len(parts) < 3: continue
+        duration = int(parts[2])
+
+        for frame_counter in range(duration):
+            ret, img = cap.read()
+            if not ret:
+                # print("Error reading frame or EOF")
+                break
+
+            if DEBUG:
+                cv2.imshow("win", img)
+
+            # Initialization
+            if prev_img is None:
+                h, w = img.shape[:2]
+                pixel_count = float(w * h)
+                prev_img = np.zeros_like(img)
+
+            # Diff
+            diff = cv2.absdiff(img, prev_img)
+            _, diff_thresh = cv2.threshold(diff, 10, 255, cv2.THRESH_BINARY)
+
+            d_color = 0
+            chans = cv2.split(diff_thresh)
+            for ch in chans:
+                d_color += cv2.countNonZero(ch) / pixel_count
+
+            d_color = d_color / 3.0 # 0..1
+
+            motion_values_in_shot.append(d_color)
+            prev_img = img.copy()
+
+            f_frm.write("%f\n" % d_color)
+
+            if frame_counter == duration - 1:
+                if motion_values_in_shot:
+                    avg_motion = sum(motion_values_in_shot) / len(motion_values_in_shot)
+                    f_avg.write("%f\t%d\n" % (avg_motion, duration))
+                motion_values_in_shot = []
+
+            if frame_counter == 0:
+                pass
+            else:
+                global_frame_counter += 1
+                val_byte = int(d_color * 255)
+                # Draw row
+                row_idx = (global_frame_counter - 1) % MAX_FRAMES
+                output_img[row_idx, :] = (val_byte, val_byte, val_byte) # BGR
+
+                if global_frame_counter % MAX_FRAMES == 0:
+                    filename = os.path.join(OUTPUT_DIR_NAME, "motion_%03d.png" % file_counter)
+                    cv2.imwrite(filename, output_img)
+                    file_counter += 1
+                    output_img.fill(0)
+
+            if DEBUG:
+                 if cv2.waitKey(1) == 27:
+                     break
+
+    # Save last partial image
+    if global_frame_counter % MAX_FRAMES != 0:
+        row_limit = (global_frame_counter) % MAX_FRAMES
+        partial_img = output_img[0:row_limit, :]
+        filename = os.path.join(OUTPUT_DIR_NAME, "motion_%03d.png" % file_counter)
+        cv2.imwrite(filename, partial_img)
+
+    f_frm.close()
+    f_avg.close()
+
+    if DEBUG:
+        cv2.destroyWindow("win")
+
+    print("%.2f min" % ((time.time()-t) / 60))
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()

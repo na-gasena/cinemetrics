@@ -1,9 +1,10 @@
-# -*- coding: utf-8 -*-
 import sys
+import matplotlib
+matplotlib.use('Agg') # Non-interactive backend
 import matplotlib.pyplot as plt
 import wave
 import scipy.io.wavfile
-import numpy
+import numpy as np
 import numpy.fft
 import math
 import xml.etree.ElementTree as et
@@ -12,188 +13,111 @@ import os.path
 
 from lib import smooth
 
-
-# http://onlamp.com/pub/a/python/2001/01/31/numerically.html?page=1
-# http://xoomer.virgilio.it/sam_psy/psych/sound_proc/sound_proc_python.html
-# dB:  http://www.dsprelated.com/showmessage/29246/1.php
-# RMS: http://www.opamp-electronics.com/tutorials/measurements_of_ac_magnitude_2_01_03.htm
-# http://www.audioforums.com/forums/showthread.php?11942-extract-volume-out-of-wave-file&p=54594#post54594
-
-
 def main():
-	os.chdir(sys.argv[1])
-	f_out = open("smooth_audio.txt", "w")
-	
-	tree = et.parse("project.xml")
-	movie = tree.getroot()
-	path = movie.attrib["path"]
-	path = os.path.dirname(path)
-	fps = float( movie.attrib["fps"] )
-	
-	os.chdir(path)
-	file = os.path.join(path, "audio_trimmed.wav")
-	print file
+    if len(sys.argv) < 2:
+        print("Usage: python 05_2_audio.py <project_dir>")
+        return
 
-	f = wave.open(file, "rb")
-	bit = f.getsampwidth() * 8
-	print bit, "bit" # usually: signed 16 bit [-32768, 32767]
-	f.close()
+    project_dir = sys.argv[1]
+    os.chdir(project_dir)
 
-	rate, data = scipy.io.wavfile.read(file)
-	print rate, "hz"
-	# http://en.wikipedia.org/wiki/Sound_level_meter#Exponentially_averaging_sound_level_meter
-	chunk = rate / 8 #25
+    if not os.path.exists("project.xml"):
+        print("project.xml not found")
+        return
 
-	#print max(data)
-	#print min(data)
+    tree = et.parse("project.xml")
+    movie = tree.getroot()
+    fps = float( movie.attrib.get("fps", 24.0) )
 
-	max = numpy.max( numpy.absolute(data) )
+    file = "audio_trimmed.wav"
+    if not os.path.exists(file):
+        print(f"{file} not found")
+        return
 
-	"""fft = numpy.fft.rfft(data, chunk)
-	fft = numpy.absolute(fft)
-	print fft
-	plt.plot(fft)
-	plt.show()"""
+    print(file)
 
-	data_db = numpy.array([])
-	data_rms = numpy.array([])
-	for i in range(len(data) / chunk):
-		values = numpy.array( data[i*chunk : (i+1)*chunk] )
-		
-		# normalize [0, 1]
-		#values = values / 2**(bit-1)
-		values = values / float(max)
-		
-		#values = values * float(1) # why do I need that?
-		
-		# root mean square
-		values = numpy.power(values, 2)
-		rms = numpy.sqrt( numpy.mean(values) )
-		data_rms = numpy.append(data_rms, rms)
-		
-		# decibel
-		db = 20 * numpy.log10( (1e-20+rms) ) #/ float(max)
-		data_db = numpy.append(data_db, db)
+    try:
+        rate, data = scipy.io.wavfile.read(file)
+    except Exception as e:
+        print(f"Error reading wav: {e}")
+        return
 
-	#plt.ylim(-60, 0)
-	
-	#plt.plot( smooth(data_rms/numpy.max(data_rms), window_len=rate/(fps*2)), "k-" )
-	#plt.plot(smooth(data_db, window_len=rate/fps), "g-")
-	
-	smooth_db = 1 + smooth(data_db, window_len=rate/(fps*3)) / (60.0) # [0..1]
-	plt.ylim(0, 1)
-	plt.plot(smooth_db, "g-")
-	
-	for item in smooth_db:
-		if item < 0:
-			item = 0
-		f_out.write("%f\n" % float(item))
-	f_out.close()
-	
-	
-	#plt.plot(data_db)
-	
-	plt.show()
+    print(f"{rate} hz")
 
+    # Handle stereo/mono
+    if data.ndim > 1:
+        # Take average or just one channel?
+        # RMS of average?
+        data = np.mean(data, axis=1)
 
+    chunk = int(rate / 8) # 1/8th of a second?
+    if chunk == 0: chunk = 1
 
-#for i in range(len(data) / (rate*250)):
-#	plt.specgram(data[i*rate*250 : (i+1)*rate*250], Fs = rate, scale_by_freq=True, sides='default')
-#	plt.show()
-	
+    # Max value for normalization
+    # data is likely int16 or float
+    if data.dtype == np.int16:
+        max_val = 32768.0
+    elif data.dtype == np.int32:
+        max_val = 2147483648.0
+    else:
+        max_val = np.max(np.abs(data))
+        if max_val == 0: max_val = 1.0
 
+    data_db = []
+    data_rms = []
 
+    num_chunks = int(len(data) / chunk)
 
+    for i in range(num_chunks):
+        values = data[i*chunk : (i+1)*chunk].astype(float)
 
+        # Normalize
+        values = values / max_val
 
-"""def show_wave_n_spec(speech):
-	spf = wave.open(speech, "r")
-	#sound_info = spf.readframes(-1)
-	sound_info = spf.readframes(1000000)
-	sound_info = numpy.fromstring(sound_info, 'Int16')
-	
-	f = spf.getframerate()
-	
-	plt.subplot(211)
-	plt.plot(sound_info)
-	plt.title('Wave from and spectrogram of %s' % sys.argv[1])
-	
-	plt.subplot(212)
-	spectrogram = plt.specgram(sound_info, Fs = f, scale_by_freq=True, sides='default')
-	
-	plt.show()
-	spf.close()
+        # RMS
+        sq = np.power(values, 2)
+        rms = np.sqrt(np.mean(sq))
+        data_rms.append(rms)
 
-show_wave_n_spec(fil)"""
+        # dB
+        # Avoid log10(0)
+        db = 20 * np.log10(1e-20 + rms)
+        data_db.append(db)
 
+    data_db = np.array(data_db)
 
+    if len(data_db) == 0:
+        print("No audio data extracted")
+        return
 
+    # Smoothing
+    # window_len needs to be int and >= 3
+    win_len = int(rate / (fps*3))
+    if win_len < 3: win_len = 3
+    if win_len % 2 == 0: win_len += 1
 
-"""
-f = wave.open(file, "rb")
-wav_params = f.getparams()
-print wav_params
-#sample_rate = wav_params[2]
-sample_rate = f.getframerate()
+    if len(data_db) < win_len:
+        win_len = len(data_db)
+        if win_len % 2 == 0: win_len -= 1
 
-volumes = []
-chunk_size = 10 #sample_rate / 25
+    if win_len < 3:
+         smooth_db = data_db
+         smooth_db = np.maximum(smooth_db/60.0 + 1, 0)
+    else:
+         smooth_db = 1 + smooth(data_db, window_len=win_len) / 60.0
+         smooth_db = np.maximum(smooth_db, 0)
 
-while True:
-	data_string = f.readframes(chunk_size)
-	unpacked = struct.unpack("%dB" % len(data_string), data_string)
-	
-	if not unpacked:
-		break
-	
-	chunk = numpy.array(unpacked)
-	#print chunk
-	chunk = pow(abs(chunk), 2)
-	rms = math.sqrt(chunk.mean())
-	#print rms
-	#db = 10 * math.log10(1e-20 + rms)
-	#print db
-	
-	volumes.append(rms)
+    # Save to file
+    with open("smooth_audio.txt", "w") as f_out:
+        for item in smooth_db:
+            f_out.write("%f\n" % float(item))
 
-#plt.plot(volumes)
-plt.specgram(volumes)
-plt.show()
-f.close()"""
+    # Plot
+    plt.figure()
+    plt.ylim(0, 1)
+    plt.plot(smooth_db, "g-")
+    plt.savefig("audio_plot.png")
+    print("Saved audio_plot.png")
 
-
-
-
-"""
-values = []
-for i in range(len(data) / chunk):
-	x = 
-	db = 20 * numpy.log10(1e-20 + numpy.absolute(x))
-	mean = numpy.mean(db)
-	values.append(mean)
-
-values = numpy.array(values)
-smooth_values = smooth(values, window_len=rate/5)
-smooth_values2 = smooth(values, window_len=rate/10)
-
-plt.ylim(-100, 100)
-plt.plot(smooth_values)
-plt.plot(smooth_values2, "r-")
-plt.show()
-"""
-
-
-
-
-
-"""import numpy.fft
-spectrum = numpy.fft.fft(data[:10000])
-frequencies = numpy.fft.fftfreq(len(data[:10000]))
-plt.plot(frequencies,spectrum)
-plt.show()"""
-
-
-# #########################
 if __name__ == "__main__":
-	main()
-# #########################
+    main()

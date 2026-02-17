@@ -1,41 +1,44 @@
-# -*- coding: utf-8 -*-
 import sys
 import os
 import os.path
 import xml.etree.ElementTree as et
-import cv
 
 PROJECTS_DIR_NAME = "projects"
 
-
 def main():
-	movie_path, movie_file = os.path.split(sys.argv[1])
-	os.chdir(os.path.split(sys.argv[0])[0])
-	project_dir = os.path.splitext(movie_file)[0]
-	try:
-		os.mkdir(os.path.join(PROJECTS_DIR_NAME, project_dir))
-	except:
-		pass
-	
-	# generate project xml file:
-	root = et.Element("movie")
-	#root.set("title", project_dir)
-	root.set("path", sys.argv[1])
-	#root.set("frames", str(frame_count))
-	#root.set("fps", str(fps))
-	
-	# wrap and save
-	tree = et.ElementTree(root)
-	os.chdir(os.path.join(PROJECTS_DIR_NAME, project_dir))
-	tree.write("project.xml")
-	
-	print "don't forget to crop / remove any black borders!"
-	
-	raw_input("- done -")
-	return
+    if len(sys.argv) < 2:
+        print("Usage: python 01_1_new-project.py <path_to_movie_file>")
+        return
 
+    movie_path_arg = sys.argv[1]
+    movie_path, movie_file = os.path.split(movie_path_arg)
 
-# #########################
+    # Base directory where the script is located
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    project_dir_name = os.path.splitext(movie_file)[0]
+    project_path = os.path.join(base_dir, PROJECTS_DIR_NAME, project_dir_name)
+
+    try:
+        os.makedirs(project_path, exist_ok=True)
+    except OSError as e:
+        print(f"Error creating directory {project_path}: {e}")
+        return
+
+    # generate project xml file:
+    root = et.Element("movie")
+    # Store absolute path to the movie so subsequent scripts can find it
+    root.set("path", os.path.abspath(movie_path_arg))
+
+    # wrap and save
+    tree = et.ElementTree(root)
+    xml_path = os.path.join(project_path, "project.xml")
+    tree.write(xml_path, encoding="utf-8", xml_declaration=True)
+
+    print("don't forget to crop / remove any black borders!")
+    print(f"Project created at: {project_path}")
+
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()
