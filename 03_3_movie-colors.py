@@ -1,147 +1,179 @@
-# -*- coding: utf-8 -*-
-import cv
+import cv2
 import os
-import os.path
 import sys
-import numpy
-import scipy
-import scipy.cluster
+import numpy as np
 import math
 
-#from lib import hls_sort
+# Difference function using Lab space
+def difference(a, b):
+    # a, b are (B, G, R) tuples
+    # Convert to numpy array for cvtColor
+    c1 = np.array([[[a[0], a[1], a[2]]]], dtype=np.uint8) # BGR
+    c2 = np.array([[[b[0], b[1], b[2]]]], dtype=np.uint8)
 
+    l1 = cv2.cvtColor(c1, cv2.COLOR_BGR2Lab).astype(float)
+    l2 = cv2.cvtColor(c2, cv2.COLOR_BGR2Lab).astype(float)
 
-from colormath.color_objects import HSLColor, RGBColor
-def difference(a, b): # HLS
-	print a, b
-	#c1 = HSLColor(hsl_h = a[0], hsl_s = a[2]/100.0, hsl_l = a[1]/100.0)
-	#c2 = HSLColor(hsl_h = b[0], hsl_s = a[2]/100.0, hsl_l = a[1]/100.0)
-	c1 = RGBColor(a[0], a[1], a[2])
-	c2 = RGBColor(b[0], b[1], b[2])
-	#c1.convert_to('lab')
-	#c2.convert_to('lab')
-	print c1.delta_e(c2)
-	return c1.delta_e(c2)
-
-
-#import grapefruit
-#def difference(a, b):
-#	c1 = grapefruit.Color.NewFromHsl(a[0], a[2], a[1])
-#	c2 = grapefruit.Color.NewFromHsl(b[0], b[2], b[1])
-#	return 1
-
+    # Euclidean distance
+    dist = np.linalg.norm(l1 - l2)
+    return dist
 
 def sort_by_distance(colors):
-	# Find the darkest color in the list.
-	root = colors[0]
-	for color in colors[1:]:
-		if color[1] < root[1]: # l
-			root = color
-	
-	# Remove the darkest color from the stack,
-	# put it in the sorted list as starting element.
-	stack = [color for color in colors]
-	stack.remove(root)
-	sorted = [root]
-	
-	# Now find the color in the stack closest to that color.
-	# Take this color from the stack and add it to the sorted list.
-	# Now find the color closest to that color, etc.
-	while len(stack) > 1:
-		closest, distance = stack[0], difference(stack[0], sorted[-1])
-		for clr in stack[1:]:
-			d = difference(clr, sorted[-1])
-			if d < distance:
-				closest, distance = clr, d
-		stack.remove(closest)
-		sorted.append(closest)
-	sorted.append(stack[0])
-	
-	return sorted
+    # colors is list of (B, G, R) tuples
+    if not colors:
+        return []
 
+    # Find darkest color (lowest L in HLS or just sum?)
+    # Original code used HLS L channel.
+    # We can convert all to HLS to find darkest.
+
+    def get_lightness(c):
+        # c is BGR
+        mat = np.array([[[c[0], c[1], c[2]]]], dtype=np.uint8)
+        hls = cv2.cvtColor(mat, cv2.COLOR_BGR2HLS)
+        return hls[0,0,1] # L channel
+
+    root = colors[0]
+    min_l = get_lightness(root)
+
+    for color in colors[1:]:
+        l = get_lightness(color)
+        if l < min_l:
+            root = color
+            min_l = l
+
+    stack = list(colors)
+    stack.remove(root)
+    sorted_colors = [root]
+
+    while stack:
+        last = sorted_colors[-1]
+        # Find closest in stack
+        closest = stack[0]
+        min_dist = difference(closest, last)
+
+        for clr in stack[1:]:
+            d = difference(clr, last)
+            if d < min_dist:
+                closest = clr
+                min_dist = d
+
+        stack.remove(closest)
+        sorted_colors.append(closest)
+
+    return sorted_colors
 
 WIDTH = 1000
 OUTPUT_DIR_NAME = "shot_colors"
 
-
 def main():
-	project_root_dir = sys.argv[1]
-	os.chdir(project_root_dir)
-	os.chdir(os.path.join(OUTPUT_DIR_NAME, OUTPUT_DIR_NAME))
-	
-	output_img = cv.CreateImage((WIDTH, WIDTH), cv.IPL_DEPTH_8U, 3)
-	
-	print os.system("identify -format \"%k\" result.png")
-	print "reducing colors to 10"
-	os.system("convert result.png +dither -colors 10 result_quant.png")
-	
-	img_orig = cv.LoadImageM("result_quant.png")
-	output_img = cv.CreateImage((WIDTH, WIDTH), cv.IPL_DEPTH_8U, 3)
-	
-	img_hls = cv.CreateImage(cv.GetSize(img_orig), cv.IPL_DEPTH_8U, 3)
-	cv.CvtColor(img_orig, img_hls, cv.CV_BGR2HLS)
-	
-	pixels = numpy.asarray(cv.GetMat(img_hls))
-	d = {}
-	
-	print "counting..."
-	for line in pixels:
-		for px in line:
-			if tuple(px) in d:
-				d[tuple(px)] += 1
-			else:
-				d[tuple(px)] = 1
-	
-	colors = d.keys()
-	#print "%d pixels, %d colors" % (img_orig.width*img_orig.height, len(colors))
-	
-	print "sorting..."
-	#colors.sort(hls_sort)
-	colors = sort_by_distance(colors)
-	
-	px_count = img_orig.width * img_orig.height
-	x_pos = 0
-	
-	print "building image..."
-	for color in colors:
-		l = d[color] / float(px_count)
-		l = int(math.ceil( l*WIDTH ))
-		
-		for x in range(l):
-			if x_pos+x >= WIDTH:
-					break
-			for y in range(WIDTH):
-				cv.Set2D(output_img, y, x_pos+x, (int(color[0]), int(color[1]), int(color[2])))
-		x_pos += l
-	
-	print "saving..."
-	output_img_rgb = cv.CreateImage(cv.GetSize(output_img), cv.IPL_DEPTH_8U, 3)
-	cv.CvtColor(output_img, output_img_rgb, cv.CV_HLS2BGR)
-	cv.SaveImage("_RESULT.png", output_img_rgb)
-	
-	os.chdir( r"..\.." )
-	f = open("colors.txt", "w")
-	row = cv.GetRow(output_img_rgb, 0)
-	
-	counter = 0
-	last_px = cv.Get1D(row, 0)
-	for i in range(WIDTH):
-		px = cv.Get1D(row, i)
-		if px == last_px:
-			counter += 1
-			if i == WIDTH-1:
-				f.write("%d, %d, %d, %d\n" % (int(last_px[2]), int(last_px[1]), int(last_px[0]), counter))
-			continue
-		else:
-			f.write("%d, %d, %d, %d\n" % (int(last_px[2]), int(last_px[1]), int(last_px[0]), counter))
-			counter = 1
-			last_px = px
-	f.close()
-	
-	return
+    if len(sys.argv) < 2:
+        print("Usage: python 03_3_movie-colors.py <project_dir>")
+        return
 
+    project_dir = sys.argv[1]
+    os.chdir(project_dir)
 
-# #########################
+    result_path = os.path.join(OUTPUT_DIR_NAME, "result.png")
+    if not os.path.exists(result_path):
+        print("result.png not found")
+        return
+
+    img_orig = cv2.imread(result_path)
+    if img_orig is None:
+        print("Failed to read result.png")
+        return
+
+    print("Quantizing colors to 10...")
+    # cv2.kmeans
+    # Flatten
+    data = img_orig.reshape((-1, 3)).astype(np.float32)
+    K = 10
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 1.0)
+    # Use random centers
+    ret, label, center = cv2.kmeans(data, K, None, criteria, 10, cv2.KMEANS_RANDOM_CENTERS)
+
+    # center has the K colors (BGR)
+    centers_uint8 = np.uint8(center)
+
+    # Reconstruct quantized image (optional, for visualization)
+    res = center[label.flatten()]
+    result_quant = res.reshape((img_orig.shape))
+    result_quant = result_quant.astype(np.uint8)
+    # cv2.imwrite("result_quant.png", result_quant) # Optional
+
+    # Count occurrences
+    # label is array of indices (0 to K-1)
+    # count labels
+    counts = np.bincount(label.flatten())
+
+    # Get the colors
+    # centers_uint8[i] is color for label i
+
+    colors_map = {} # color_tuple -> count
+    for i in range(K):
+        color = tuple(centers_uint8[i]) # (B, G, R)
+        colors_map[color] = counts[i]
+
+    colors = list(colors_map.keys())
+
+    print("Sorting colors...")
+    sorted_colors = sort_by_distance(colors)
+
+    px_count = img_orig.shape[0] * img_orig.shape[1]
+
+    print("Building image...")
+    output_img = np.zeros((WIDTH, WIDTH, 3), dtype=np.uint8)
+
+    x_pos = 0
+    for color in sorted_colors:
+        count = colors_map[color]
+        l = count / float(px_count)
+        l_pixels = int(math.ceil(l * WIDTH))
+
+        end_pos = min(x_pos + l_pixels, WIDTH)
+        if end_pos > x_pos:
+            output_img[:, x_pos:end_pos] = color
+
+        x_pos += l_pixels
+        if x_pos >= WIDTH:
+            break
+
+    print("Saving...")
+    cv2.imwrite(os.path.join(OUTPUT_DIR_NAME, "_RESULT.png"), output_img)
+
+    # Save colors.txt
+    # Format: B, G, R, counter (width in pixels in _RESULT.png?)
+    # Original code iterates pixels of `output_img_rgb` (BGR)
+    # And merges consecutive same pixels.
+    # Since we built it from bands, we can just iterate `sorted_colors`.
+
+    # Wait, original format: `last_px[2], last_px[1], last_px[0]` -> R, G, B?
+    # Original `cv.Get1D` returns BGR (OpenCV default).
+    # So `last_px[0]` is B, `[1]` is G, `[2]` is R.
+    # Writes: `R, G, B, counter`.
+
+    with open("colors.txt", "w") as f:
+        # Re-iterate to calculate exact pixel widths used in image
+        x_pos = 0
+        for color in sorted_colors:
+            count = colors_map[color]
+            l = count / float(px_count)
+            l_pixels = int(math.ceil(l * WIDTH))
+
+            # Clip
+            if x_pos + l_pixels > WIDTH:
+                l_pixels = WIDTH - x_pos
+
+            if l_pixels > 0:
+                 # color is BGR
+                 f.write("%d, %d, %d, %d\n" % (int(color[2]), int(color[1]), int(color[0]), l_pixels))
+
+            x_pos += l_pixels
+            if x_pos >= WIDTH:
+                break
+
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()

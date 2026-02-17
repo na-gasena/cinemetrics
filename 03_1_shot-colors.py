@@ -1,158 +1,193 @@
-# -*- coding: utf-8 -*-
-import cv
-import numpy
-import scipy.cluster
+import cv2
+import numpy as np
+import scipy.cluster.vq
 import os
 import sys
 import xml.etree.ElementTree as et
 import time
 import math
-
-from lib import hls_sort2
-
-
-def unique(seq, idfun=None): 
-	if idfun is None:
-		def idfun(x): return x
-	seen = {}
-	result = []
-	for item in seq:
-		marker = idfun(item)
-		if marker in seen: continue
-		seen[marker] = 1
-		result.append(item)
-	return result
-
-
-def unique2(seq):
-	checked = []
-	for e in seq:
-		if e not in checked:
-			checked.append(e)
-	return checked
-
+from lib import hls_sort_key
 
 DEBUG = False
-
 NUM_CLUSTERS = 5
 PIXELS_PER_COLOR = 20
 EVERY_NTH_FRAME = 5
 OUTPUT_DIR_NAME = "shot_colors"
 
-
 def main():
-	os.chdir(sys.argv[1])
-	try:
-		os.mkdir(OUTPUT_DIR_NAME)
-	except:
-		pass
-	
-	tree = et.parse("project.xml")
-	movie = tree.getroot()
-	file_path = movie.attrib["path"]
-	cap = cv.CreateFileCapture(file_path)
-	cv.QueryFrame(cap)
-	
-	# skip frames in the beginning, if neccessary
-	start_frame = int( movie.attrib["start_frame"] )
-	for i in range(start_frame):
-		cv.QueryFrame(cap)
-	
-	if DEBUG:
-		cv.NamedWindow("win", cv.CV_WINDOW_AUTOSIZE)
-		cv.MoveWindow("win", 200, 200)
+    if len(sys.argv) < 2:
+        print("Usage: python 03_1_shot-colors.py <project_dir>")
+        return
 
-	t = time.time()
-	
-	f = open("shots.txt", "r")
-	scene_durations = [int(values[2]) for values in [line.split("\t") for line in f if line]]
-	f.close()
-	
-	for scene_nr, duration in enumerate(scene_durations):
-		print "shot #%d" % scene_nr, "/", len(scene_durations)-1
-		
-		h = int( math.ceil( float(duration) / EVERY_NTH_FRAME ) )
-		output_img = cv.CreateImage((PIXELS_PER_COLOR*NUM_CLUSTERS, h), cv.IPL_DEPTH_8U, 3)
-		frame_counter = 0
-		
-		for i in range(duration):
-			img_orig = cv.QueryFrame(cap)
-			if not img_orig: # eof
-				break
-			
-			if i % EVERY_NTH_FRAME != 0:
-				continue
-			
-			new_width = int(img_orig.width/4.0)
-			new_height = int(img_orig.height/4.0)
-			
-			img_small = cv.CreateImage((new_width, new_height), cv.IPL_DEPTH_8U, 3)
-			cv.Resize(img_orig, img_small, cv.CV_INTER_AREA)
-			
-			if DEBUG:
-				cv.ShowImage("win", img_small)
-			
-			img = cv.CreateImage((new_width, new_height), cv.IPL_DEPTH_8U, 3)
-			cv.CvtColor(img_small, img, cv.CV_BGR2HLS)
-			
-			# convert to numpy array
-			a = numpy.asarray(cv.GetMat(img))
-			a = a.reshape(a.shape[0] * a.shape[1], a.shape[2]) # make it 1-dimensional
-			
-			# set initial centroids
-			init_cluster = []
-			for y in [int(new_height/4.0), int(new_height*3/4.0)]:
-				for x in [int(new_width*f) for f in [0.25, 0.75]]:
-					init_cluster.append(a[y * new_width + x])
-			init_cluster.insert(2, a[int(new_height/2.0) * new_width + int(new_width/2.0)])
-			
-			centroids, labels = scipy.cluster.vq.kmeans2(a, numpy.array(init_cluster))
-			
-			vecs, dist = scipy.cluster.vq.vq(a, centroids) # assign codes
-			counts, bins = scipy.histogram(vecs, len(centroids)) # count occurrences
-			centroid_count = []
-			for i, count in enumerate(counts):
-				#print centroids[i], count
-				if count > 0:
-					centroid_count.append((centroids[i].tolist(), count))
-			
-			#centroids = centroids.tolist()
-			#centroids.sort(hls_sort)
-			
-			centroid_count.sort(hls_sort2)
-			
-			px_count = new_width * new_height
-			x = 0
-			for item in centroid_count:
-				count = item[1] * (PIXELS_PER_COLOR*NUM_CLUSTERS)
-				count = int(math.ceil(count / float(px_count)))
-				centroid = item[0]
-				for l in range(count):
-					if x+l >= PIXELS_PER_COLOR*NUM_CLUSTERS:
-						break
-					cv.Set2D(output_img, frame_counter, x+l, (centroid[0], centroid[1], centroid[2]))
-				x += count
-			
-			if DEBUG:
-				if cv.WaitKey(1) == 27:
-					cv.DestroyWindow("win");
-					return
-			
-			frame_counter += 1
-		
-		output_img_rgb = cv.CreateImage(cv.GetSize(output_img), cv.IPL_DEPTH_8U, 3)
-		cv.CvtColor(output_img, output_img_rgb, cv.CV_HLS2BGR)
-		cv.SaveImage(OUTPUT_DIR_NAME + "\\shot_colors_%04d.png" % (scene_nr), output_img_rgb)
-	
-	if DEBUG:
-		cv.DestroyWindow("win");
-	print "%.2f min" % ((time.time()-t) / 60)
-	#raw_input("- done -")
-	return
+    project_dir = sys.argv[1]
+    os.chdir(project_dir)
 
+    try:
+        os.makedirs(OUTPUT_DIR_NAME, exist_ok=True)
+    except OSError:
+        pass
 
+    if not os.path.exists("project.xml"):
+        print("project.xml not found")
+        return
 
-# #########################
+    tree = et.parse("project.xml")
+    movie = tree.getroot()
+    file_path = movie.attrib["path"]
+
+    cap = cv2.VideoCapture(file_path)
+    if not cap.isOpened():
+        print(f"Error opening video: {file_path}")
+        return
+
+    start_frame = int(movie.attrib.get("start_frame", 0))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
+    if DEBUG:
+        cv2.namedWindow("win", cv2.WINDOW_AUTOSIZE)
+        cv2.moveWindow("win", 200, 200)
+
+    t = time.time()
+
+    if not os.path.exists("shots.txt"):
+        print("shots.txt not found")
+        return
+
+    with open("shots.txt", "r") as f:
+        # Each line: start, end, duration
+        lines = [line.strip() for line in f if line.strip()]
+
+    scene_durations = []
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) >= 3:
+             scene_durations.append(int(parts[2]))
+
+    for scene_nr, duration in enumerate(scene_durations):
+        print(f"shot #{scene_nr} / {len(scene_durations)-1}")
+
+        # Calculate height of output image
+        h = int(math.ceil(float(duration) / EVERY_NTH_FRAME))
+        if h == 0: h = 1 # minimal height
+
+        w_out = PIXELS_PER_COLOR * NUM_CLUSTERS
+        output_img = np.zeros((h, w_out, 3), dtype=np.uint8)
+
+        frame_counter = 0
+
+        for i in range(duration):
+            ret, img_orig = cap.read()
+            if not ret:
+                break
+
+            if i % EVERY_NTH_FRAME != 0:
+                continue
+
+            if frame_counter >= h:
+                continue
+
+            # Resize to 1/4
+            orig_h, orig_w = img_orig.shape[:2]
+            new_w = int(orig_w/4.0)
+            new_h = int(orig_h/4.0)
+
+            if new_w == 0 or new_h == 0:
+                 img_small = img_orig
+                 new_w, new_h = orig_w, orig_h
+            else:
+                 img_small = cv2.resize(img_orig, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+            if DEBUG:
+                cv2.imshow("win", img_small)
+
+            # Convert to HLS
+            img_hls = cv2.cvtColor(img_small, cv2.COLOR_BGR2HLS)
+
+            # Flatten to (N, 3) float array for k-means
+            a = img_hls.reshape((-1, 3)).astype(float)
+
+            # Initial centroids
+            init_cluster = []
+            ys = [int(new_h * 0.25), int(new_h * 0.75)]
+            xs = [int(new_w * 0.25), int(new_w * 0.75)]
+
+            for y in ys:
+                for x in xs:
+                    idx = y * new_w + x
+                    if idx < len(a):
+                        init_cluster.append(a[idx])
+                    else:
+                        init_cluster.append(a[0])
+
+            mid_idx = int(new_h/2.0) * new_w + int(new_w/2.0)
+            if mid_idx < len(a):
+                init_cluster.insert(2, a[mid_idx])
+            else:
+                 init_cluster.insert(2, a[0])
+
+            init_cluster = np.array(init_cluster)
+
+            try:
+                # Need at least k unique points?
+                centroids, labels = scipy.cluster.vq.kmeans2(a, init_cluster, minit='matrix')
+            except Exception as e:
+                # print(f"KMeans failed for frame {i}: {e}")
+                try:
+                    centroids, labels = scipy.cluster.vq.kmeans2(a, NUM_CLUSTERS, minit='points')
+                except:
+                     # If image is uniform color
+                     centroids = np.array([a[0]] * NUM_CLUSTERS)
+                     labels = np.zeros(len(a), dtype=int)
+
+            counts, bins = np.histogram(labels, bins=len(centroids), range=(0, len(centroids)))
+
+            centroid_count = []
+            for k in range(len(centroids)):
+                if counts[k] > 0:
+                    centroid_count.append((centroids[k], counts[k]))
+
+            centroid_count.sort(key=hls_sort_key)
+
+            px_count = new_w * new_h
+            x_pos = 0
+
+            for item in centroid_count:
+                centroid = item[0] # [H, L, S] float
+                count_val = item[1]
+
+                width = count_val * w_out
+                width = int(math.ceil(width / float(px_count)))
+
+                # Check for NaNs
+                c0 = int(centroid[0]) if not np.isnan(centroid[0]) else 0
+                c1 = int(centroid[1]) if not np.isnan(centroid[1]) else 0
+                c2 = int(centroid[2]) if not np.isnan(centroid[2]) else 0
+
+                color_int = (c0, c1, c2)
+
+                end_pos = min(x_pos + width, w_out)
+                if end_pos > x_pos:
+                     output_img[frame_counter, x_pos:end_pos] = color_int
+
+                x_pos += width
+                if x_pos >= w_out:
+                    break
+
+            if DEBUG:
+                 if cv2.waitKey(1) == 27:
+                     return
+
+            frame_counter += 1
+
+        output_img_bgr = cv2.cvtColor(output_img, cv2.COLOR_HLS2BGR)
+        filename = os.path.join(OUTPUT_DIR_NAME, "shot_colors_%04d.png" % (scene_nr))
+        cv2.imwrite(filename, output_img_bgr)
+
+    if DEBUG:
+        cv2.destroyWindow("win")
+
+    print("%.2f min" % ((time.time()-t) / 60))
+    return
+
 if __name__ == "__main__":
-	main()
-# #########################
+    main()
